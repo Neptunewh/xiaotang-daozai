@@ -91,8 +91,7 @@ pub fn observe(ctx:eframe::egui::Context,initial:Snapshot,input:Option<crate::in
     }).ok();
     rx
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum NetworkKind { Wifi, Ethernet, #[default] Other }
+pub use crate::model::NetworkKind;
 impl Snapshot {
     pub fn read() -> Self {
         unsafe {
@@ -188,6 +187,120 @@ pub fn toggle_mute() -> Option<bool> {
         let muted = a.GetMute().ok()?.as_bool();
         a.SetMute(!muted, std::ptr::null()).ok()?;
         Some(!muted)
+    }
+}
+
+/// 异步打开或收起系统托盘隐藏图标面板，避免阻塞主界面线程。
+#[cfg(windows)]
+pub fn toggle_tray_overflow() {
+    let _ = std::thread::Builder::new()
+        .name("daozai-tray-overflow".into())
+        .spawn(|| {
+            let _ = crate::wechat::toggle_hidden_icons();
+        });
+}
+
+#[cfg(windows)]
+unsafe fn send_keys(keys: &[windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY]) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    if [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
+        .into_iter()
+        .any(|key| GetAsyncKeyState(i32::from(key.0)) < 0)
+    {
+        return;
+    }
+    let key_event = |key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let events: Vec<_> = keys
+        .iter()
+        .map(|&key| key_event(key, KEYBD_EVENT_FLAGS(0)))
+        .chain(keys.iter().rev().map(|&key| key_event(key, KEYEVENTF_KEYUP)))
+        .collect();
+    let size = std::mem::size_of::<INPUT>() as i32;
+    let sent = SendInput(&events, size) as usize;
+    if sent < events.len() {
+        let held = sent.min(events.len().saturating_sub(sent));
+        if held != 0 {
+            let _ = SendInput(&events[events.len() - held..], size);
+        }
+    }
+}
+
+/// 模拟 Win+Space 切换系统输入法/键盘布局。
+#[cfg(windows)]
+pub fn switch_input_method() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LWIN, VK_SPACE};
+    unsafe { send_keys(&[VK_LWIN, VK_SPACE]); }
+    crate::input::mark_switched();
+}
+
+/// 切换当前前台窗口输入法的中英文模式；若当前为非 CJK 键盘则切换到下一个输入法。
+#[cfg(windows)]
+pub fn toggle_ime_mode() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, VK_LSHIFT};
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if foreground.0.is_null() {
+            switch_input_method();
+            return;
+        }
+        let thread = GetWindowThreadProcessId(foreground, None);
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let focus = if GetGUIThreadInfo(thread, &mut info).is_ok() && !info.hwndFocus.0.is_null() {
+            info.hwndFocus
+        } else {
+            foreground
+        };
+        let layout = GetKeyboardLayout(GetWindowThreadProcessId(focus, None)).0 as usize;
+        if [4, 17, 18].contains(&(layout & 0x3ff)) {
+            let ime = ImmGetDefaultIMEWnd(focus);
+            let query = |command: usize, param: isize| {
+                let mut value = 0usize;
+                let ok = SendMessageTimeoutW(
+                    ime,
+                    WM_IME_CONTROL,
+                    WPARAM(command),
+                    LPARAM(param),
+                    SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                    30,
+                    Some(&mut value),
+                );
+                (ok.0 != 0).then_some(value)
+            };
+            let mut changed = false;
+            if !ime.0.is_null() {
+                let open = query(0x0005, 0);
+                let mode = query(0x0001, 0);
+                let before = open.map(|o| o != 0 && mode.unwrap_or(0) & 1 != 0);
+                if open == Some(0) {
+                    let _ = query(0x0006, 1);
+                    let _ = query(0x0002, (mode.unwrap_or(0) | 1) as isize);
+                } else if let Some(m) = mode {
+                    let _ = query(0x0002, (m ^ 1) as isize);
+                }
+                let after = query(0x0005, 0).map(|o| o != 0 && query(0x0001, 0).unwrap_or(0) & 1 != 0);
+                changed = before.is_some() && after != before;
+            }
+            if !changed {
+                send_keys(&[VK_LSHIFT]);
+            }
+            crate::input::mark_switched();
+        } else {
+            switch_input_method();
+        }
     }
 }
 

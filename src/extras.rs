@@ -2845,6 +2845,29 @@ impl App {
                                 ui.label(egui::RichText::new(crate::tr!("至少保留一个页面。", "Keep at least one page.")).size(11.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
                             }
                         });
+                        settings_label(ui,crate::tr!("任务栏快捷按钮", "Taskbar Quick Buttons"));
+                        settings_card(ui,|ui|{
+                            settings_hint(ui,crate::tr!(
+                                "适合侧边停靠时替代被遮挡的 Windows 任务栏按钮；鼠标悬停时不自动展开岛，开启后可在上方「常驻顺序」中拖动排序。",
+                                "Replace obscured Windows taskbar buttons when docked on the side. Hovering keeps the island collapsed; drag to reorder above once enabled."
+                            ));
+                            ui.separator();
+                            setting_row(ui,crate::tr!("托盘隐藏图标", "Hidden tray icons"),
+                                crate::tr!("显示 ^ 按钮，点击弹出或收起系统托盘图标", "Show the ^ button to toggle hidden system tray icons"),
+                                &mut self.settings.show_tray_overflow);
+                            ui.separator();
+                            setting_row(ui,crate::tr!("输入法状态", "Input method"),
+                                crate::tr!("显示中/英状态，左键切换中英文、右键切换输入法", "Show input mode; left-click toggles mode, right-click switches layout"),
+                                &mut self.settings.show_ime);
+                            ui.separator();
+                            setting_row(ui,crate::tr!("网络状态", "Network"),
+                                crate::tr!("显示 Wi-Fi / 以太网图标，左键打开可用网络、右键网络设置", "Show Wi-Fi / Ethernet status; left-click opens networks, right-click opens settings"),
+                                &mut self.settings.show_network);
+                            ui.separator();
+                            setting_row(ui,crate::tr!("系统音量", "System volume"),
+                                crate::tr!("显示音量图标，左键静音、滚轮调节、右键声音设置", "Show speaker icon; left-click mutes, scroll adjusts, right-click opens settings"),
+                                &mut self.settings.show_volume);
+                        });
                     }
                     0=>{
                         settings_card(ui,|ui|{

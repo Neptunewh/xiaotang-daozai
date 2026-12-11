@@ -661,6 +661,32 @@ pub fn speaker(c:&Card,cx:f32,cy:f32,muted:bool,color:Color32) {
     }
 }
 
+pub fn wifi(c: &Card, cx: f32, cy: f32, color: Color32) {
+    let base_y = cy + 4.2;
+    c.circle(cx, base_y, 1.2, color);
+    let a0 = -2.35;
+    let a1 = -0.79;
+    c.arc(cx, base_y, 3.6, a0, a1, 1.35, color);
+    c.arc(cx, base_y, 6.4, a0, a1, 1.35, color);
+    c.arc(cx, base_y, 9.2, a0, a1, 1.35, alpha(color, 0.85));
+}
+
+pub fn ethernet(c: &Card, cx: f32, cy: f32, color: Color32) {
+    c.stroke(cx - 5.5, cy - 5.0, 11.0, 7.2, 1.4, 1.3, color);
+    c.circle(cx, cy - 1.4, 1.1, color);
+    c.seg((cx, cy + 2.2), (cx, cy + 5.2), 1.3, color);
+    c.seg((cx - 4.2, cy + 5.2), (cx + 4.2, cy + 5.2), 1.3, color);
+}
+
+pub fn network_off(c: &Card, cx: f32, cy: f32, color: Color32) {
+    wifi(c, cx, cy, alpha(color, 0.45));
+    c.seg((cx - 5.8, cy - 4.8), (cx + 5.8, cy + 5.2), 1.5, theme::RED_TOP);
+}
+
+pub fn chevron_up(c: &Card, cx: f32, cy: f32, color: Color32) {
+    c.path(&[(cx - 4.2, cy + 1.8), (cx, cy - 2.4), (cx + 4.2, cy + 1.8)], 1.65, color);
+}
+
 pub fn note(c: &Card, cx: f32, cy: f32, size: f32, color: Color32) {
     let s = size;
     c.circle(cx - s * 0.24, cy + s * 0.28, s * 0.14, color);

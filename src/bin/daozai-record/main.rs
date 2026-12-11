@@ -442,6 +442,8 @@ fn main() {
             battery: Some(76),
             charging: true,
             network: None,
+            network_kind: Default::default(),
+            input: None,
             cursor: Some(cursor),
             desktop_cursor:None,
             cancel_position_drag:false,

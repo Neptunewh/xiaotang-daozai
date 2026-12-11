@@ -17,9 +17,13 @@ pub(crate) const PET: usize = 9;
 pub(crate) const WEATHER_WIDTH: f32 = 38.0;
 pub(crate) const PERFORMANCE: usize = 10;
 pub(crate) const BLUETOOTH:usize=11;
-const WIDTHS: [f32; 12] = [44.0,20.0,27.0,27.0,27.0,WEATHER_WIDTH,14.0,crate::focus_bar::WIDTH,20.0,32.0,0.0,0.0];
+pub(crate) const VOLUME: usize = 12;
+pub(crate) const NETWORK: usize = 13;
+pub(crate) const IME: usize = 14;
+pub(crate) const TRAY_OVERFLOW: usize = 15;
+const WIDTHS: [f32; 16] = [44.0,20.0,27.0,27.0,27.0,WEATHER_WIDTH,14.0,crate::focus_bar::WIDTH,20.0,32.0,0.0,0.0,22.0,22.0,22.0,20.0];
 
-pub(crate) const DEFAULT_ORDER: [usize;9]=[BATTERY,PET,CLOCK,WEATHER,QUOTA,MUSIC,FOCUS,PERFORMANCE,BLUETOOTH];
+pub(crate) const DEFAULT_ORDER: [usize;13]=[BATTERY,PET,CLOCK,WEATHER,QUOTA,MUSIC,FOCUS,PERFORMANCE,BLUETOOTH,TRAY_OVERFLOW,IME,NETWORK,VOLUME];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ResidentItem {
@@ -61,6 +65,13 @@ impl ResidentItem {
         }
         if (6..=8).contains(&builtin_count) && !order.contains(&BLUETOOTH.into()) {
             order.push(BLUETOOTH.into());
+        }
+        if (6..=9).contains(&builtin_count) {
+            for slot in [TRAY_OVERFLOW, IME, NETWORK, VOLUME] {
+                if !order.contains(&slot.into()) {
+                    order.push(slot.into());
+                }
+            }
         }
         if order.iter().any(|item| matches!(item, Self::Builtin(slot) if !DEFAULT_ORDER.contains(slot)))
             || !DEFAULT_ORDER.iter().all(|&slot| order.contains(&slot.into())) {
@@ -134,6 +145,13 @@ impl Layout {
     }
     pub fn append_bluetooth(&mut self,width:f32){
         self.append_slot(BLUETOOTH,width);
+    }
+    pub fn append_system_controls(&mut self, volume: bool, network: bool, ime: bool, tray_overflow: bool) {
+        for (slot, enabled) in [(TRAY_OVERFLOW, tray_overflow), (IME, ime), (NETWORK, network), (VOLUME, volume)] {
+            if enabled {
+                self.append_slot(slot, WIDTHS[slot]);
+            }
+        }
     }
     fn append_slot(&mut self,slot:usize,width:f32){
         let extra=width+12.0;for x in self.x.iter_mut().flatten(){*x-=extra/2.0;}
@@ -334,7 +352,7 @@ mod tests {
         }}
     }
     #[test] fn deepseek_balance_follows_more_and_never_overlaps(){
-        for order in [DEFAULT_ORDER,[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,PERFORMANCE,BLUETOOTH]] {for quotas in 1..=6 {for battery in [false,true]{
+        for order in [DEFAULT_ORDER,[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,PERFORMANCE,BLUETOOTH,TRAY_OVERFLOW,IME,NETWORK,VOLUME]] {for quotas in 1..=6 {for battery in [false,true]{
             let mut layout=Layout::new(battery,quotas,true,true,false,true,false);layout.reorder(&order);layout.balance_tail(quotas-1,76.0);layout.widen_clock(40.0);
             let mut boxes:Vec<_>=layout.x.iter().enumerate().filter_map(|(i,x)|x.map(|x|{let width=layout.widths[i];(x-width/2.0,x+width/2.0)})).collect();boxes.sort_by(|a,b|a.0.total_cmp(&b.0));
             assert!(boxes.windows(2).all(|p|p[1].0-p[0].1>=6.9));assert!(boxes.last().unwrap().1<=layout.width/2.0-15.9);
@@ -343,7 +361,7 @@ mod tests {
     }
     #[test]
     fn clock_12h_keeps_components_separate_in_custom_orders(){
-        for order in [DEFAULT_ORDER,[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,PERFORMANCE,BLUETOOTH]] {
+        for order in [DEFAULT_ORDER,[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,PERFORMANCE,BLUETOOTH,TRAY_OVERFLOW,IME,NETWORK,VOLUME]] {
             for quotas in 0..=5 {
                 let mut layout=Layout::new(true,quotas,true,true,false,true,false);
                 layout.reorder(&order);layout.widen_clock(40.0);
@@ -360,7 +378,7 @@ mod tests {
     }
     #[test]
     fn custom_order_preserves_groups_and_hidden_positions(){
-        let order=[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,PERFORMANCE,BLUETOOTH];
+        let order=[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,PERFORMANCE,BLUETOOTH,TRAY_OVERFLOW,IME,NETWORK,VOLUME];
         for battery in [false,true]{for count in 0..=5 {
             let mut layout=Layout::new(battery,count,true,true,false,true,false);
             let width=layout.width;layout.reorder(&order);
@@ -403,7 +421,7 @@ mod tests {
     }
     #[test]
     fn weather_defaults_after_the_clock_and_preserves_custom_spacing(){
-        for order in [DEFAULT_ORDER,[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,PERFORMANCE,BLUETOOTH],[QUOTA,MUSIC,CLOCK,WEATHER,PET,FOCUS,BATTERY,PERFORMANCE,BLUETOOTH]] {
+        for order in [DEFAULT_ORDER,[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,PERFORMANCE,BLUETOOTH,TRAY_OVERFLOW,IME,NETWORK,VOLUME],[QUOTA,MUSIC,CLOCK,WEATHER,PET,FOCUS,BATTERY,PERFORMANCE,BLUETOOTH,TRAY_OVERFLOW,IME,NETWORK,VOLUME]] {
             for quotas in 0..=3 {for battery in [false,true] {
                 let mut layout=Layout::new(battery,quotas,true,true,false,true,true);
                 layout.reorder(&order);
@@ -449,5 +467,27 @@ mod tests {
         for _ in 0..120 {motion.step(after.clone(),1.0/60.0,true,true);}
         assert!((motion.current().x[QUOTA].unwrap()-after.x[QUOTA].unwrap()).abs()<0.01);
         motion.step(before.clone(),1.0/60.0,false,true);assert_eq!(motion.current().x,before.x);
+    }
+    #[test]
+    fn parse_order_migrates_legacy_six_and_nine_item_orders_and_system_controls_fit_without_overlap() {
+        let six = ResidentItem::parse_order("7,6,2,0,9,1");
+        assert_eq!(six.len(), 13);
+        assert!(six.ends_with(&[TRAY_OVERFLOW.into(), IME.into(), NETWORK.into(), VOLUME.into()]));
+
+        let nine = ResidentItem::parse_order("0,5,11,1,10,6,7,2,9");
+        assert_eq!(nine.len(), 13);
+        assert_eq!(nine[..9], [0, 5, 11, 1, 10, 6, 7, 2, 9].map(ResidentItem::Builtin));
+        assert_eq!(nine[9..], [TRAY_OVERFLOW, IME, NETWORK, VOLUME].map(ResidentItem::Builtin));
+
+        let mut layout = Layout::new(true, 2, true, true, false, true, true);
+        layout.append_system_controls(true, true, true, true);
+        layout.reorder(&DEFAULT_ORDER);
+        let mut boxes: Vec<_> = layout.x.iter().enumerate()
+            .filter_map(|(i, x)| x.map(|x| (x - layout.widths[i] / 2.0, x + layout.widths[i] / 2.0)))
+            .collect();
+        boxes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(boxes.windows(2).all(|p| p[1].0 - p[0].1 >= 6.9));
+        assert!(boxes.first().unwrap().0 >= -layout.width / 2.0 + 15.9);
+        assert!(boxes.last().unwrap().1 <= layout.width / 2.0 - 15.9);
     }
 }

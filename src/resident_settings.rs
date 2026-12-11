@@ -3,9 +3,9 @@ use eframe::egui::{self,Color32,RichText,Rect,Pos2,Vec2};
 
 impl crate::app::App {
     pub(crate) fn resident_order_settings(&mut self,ui:&mut egui::Ui){
-        let defaults=if self.side() {[CLOCK,WEATHER,BLUETOOTH,BATTERY,PERFORMANCE,MUSIC,FOCUS,QUOTA,PET]}
+        let defaults=if self.side() {[CLOCK,WEATHER,BLUETOOTH,BATTERY,PERFORMANCE,MUSIC,FOCUS,QUOTA,TRAY_OVERFLOW,IME,NETWORK,VOLUME,PET]}
             else if self.settings.show_battery {DEFAULT_ORDER}
-            else {[QUOTA,PET,CLOCK,WEATHER,BATTERY,MUSIC,FOCUS,PERFORMANCE,BLUETOOTH]};
+            else {[QUOTA,PET,CLOCK,WEATHER,BATTERY,MUSIC,FOCUS,PERFORMANCE,BLUETOOTH,TRAY_OVERFLOW,IME,NETWORK,VOLUME]};
         let default: Vec<_> = defaults.into_iter().map(ResidentItem::Builtin).collect();
         #[cfg(feature="sdk-js")]
         let plugins: Vec<_> = self.plugins.pinned_items().map(|(id, name)| {
@@ -37,6 +37,7 @@ impl crate::app::App {
         layout.add_performance(performance_width);
         let wireless_width=self.wireless_bar_width();
         layout.append_bluetooth(if wireless_width>0.0 {wireless_width}else{24.0});
+        layout.append_system_controls(self.settings.show_volume,self.settings.show_network,self.settings.show_ime,self.settings.show_tray_overflow);
         #[cfg(feature="sdk-js")]
         layout.append_pinned(
             &plugins.iter().map(|(_, _, display)| display.as_ref().map_or(84.0, |display| display.width(156.0))).collect::<Vec<_>>(),
@@ -44,7 +45,7 @@ impl crate::app::App {
         );
         let entries: Vec<_> = order.iter().enumerate().filter_map(|(index, item)| {
             let slot = match item {
-                ResidentItem::Builtin(slot) => *slot,
+                ResidentItem::Builtin(slot) => layout.x.get(*slot).copied().flatten().map(|_| *slot)?,
                 #[cfg(feature="sdk-js")]
                 ResidentItem::Plugin(_) => layout.pinned_slots().zip(&plugins)
                     .find_map(|(slot, (key, _, _))| (key == item).then_some(slot))?,
@@ -111,7 +112,7 @@ impl crate::app::App {
             }
             let label=|slot|match slot{
                 CLOCK if day.is_some()=>if clock.is_some(){crate::tr!("时间和日期", "Time and date")}else{crate::tr!("日期", "Date")},
-                CLOCK=>crate::tr!("时间", "Time"),BATTERY=>crate::tr!("电脑电量", "Computer Battery"),WEATHER=>crate::tr!("天气", "Weather"),QUOTA=>crate::tr!("AI 额度", "AI usage"),MUSIC=>crate::tr!("音乐", "Music"),FOCUS=>crate::tr!("专注", "Focus"),PERFORMANCE=>crate::tr!("系统性能", "System performance"),BLUETOOTH=>crate::tr!("无线设备电量", "Wireless Battery Levels"),_=>crate::tr!("吉祥物", "Mascot")};
+                CLOCK=>crate::tr!("时间", "Time"),BATTERY=>crate::tr!("电脑电量", "Computer Battery"),WEATHER=>crate::tr!("天气", "Weather"),QUOTA=>crate::tr!("AI 额度", "AI usage"),MUSIC=>crate::tr!("音乐", "Music"),FOCUS=>crate::tr!("专注", "Focus"),PERFORMANCE=>crate::tr!("系统性能", "System performance"),BLUETOOTH=>crate::tr!("无线设备电量", "Wireless Battery Levels"),TRAY_OVERFLOW=>crate::tr!("托盘隐藏图标", "Hidden tray icons"),IME=>crate::tr!("输入法状态", "Input method"),NETWORK=>crate::tr!("网络状态", "Network"),VOLUME=>crate::tr!("系统音量", "System volume"),_=>crate::tr!("吉祥物", "Mascot")};
             for (index,slot) in entries {
                 let item=&order[index];
                 #[cfg(feature="sdk-js")]
@@ -141,7 +142,7 @@ impl crate::app::App {
                 let dx=if is_dragged{pointer.map(|p|((p.x-origin.x)/scale-(left+width/2.0)).clamp(-left,layout.width-left-width)).unwrap_or(0.0)}else{0.0};
                 if is_dragged {ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);}
                 else if response.hovered(){ui.painter().rect_filled(rect,6.0,Color32::from_white_alpha(18));}
-                let active=match slot{CLOCK=>clock.is_some()||day.is_some(),BATTERY=>self.settings.show_battery&&self.resident_power.0.is_some(),WEATHER=>weather_snapshot.is_some(),PET=>self.pet_enabled()&&!self.side(),QUOTA=>count>0,MUSIC=>self.media.is_music(),FOCUS=>self.pomo.running,PERFORMANCE=>self.performance_on_bar(),BLUETOOTH=>wireless_width>0.0,
+                let active=match slot{CLOCK=>clock.is_some()||day.is_some(),BATTERY=>self.settings.show_battery&&self.resident_power.0.is_some(),WEATHER=>weather_snapshot.is_some(),PET=>self.pet_enabled()&&!self.side(),QUOTA=>count>0,MUSIC=>self.media.is_music(),FOCUS=>self.pomo.running,PERFORMANCE=>self.performance_on_bar(),BLUETOOTH=>wireless_width>0.0,TRAY_OVERFLOW=>self.settings.show_tray_overflow,IME=>self.settings.show_ime,NETWORK=>self.settings.show_network,VOLUME=>self.settings.show_volume,
                     #[cfg(feature="sdk-js")]
                     _=>plugin.is_some_and(|(_,_,display)|display.is_some()),
                     #[cfg(not(feature="sdk-js"))]
@@ -169,6 +170,7 @@ impl crate::app::App {
                     },
                     QUOTA if count>0=>self.draw_quota_bar(&c,cx,&layout),
                     QUOTA=>{c.ring(x,15.0,10.0,2.0,theme::GRAY);c.text(x,18.0,"AI",7.0,W::Bold,theme::WHITE,H::Center);},
+                    TRAY_OVERFLOW|IME|NETWORK|VOLUME=>Self::paint_taskbar_preview(&c,x,slot),
                     #[cfg(feature="sdk-js")]
                     _=>if let Some((_,name,display))=plugin {
                         if let Some(display)=display {

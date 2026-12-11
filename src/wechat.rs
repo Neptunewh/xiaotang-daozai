@@ -425,6 +425,73 @@ pub(crate) fn open_hidden_icons() -> Result<(), HiddenIconsError> {
     }
 }
 
+unsafe fn toggle_hidden_icons_for_taskbar(
+    ui: &windows::Win32::UI::Accessibility::IUIAutomation, taskbar: HWND, autohide: bool,
+) -> Result<(), HiddenIconsError> {
+    let pid = window_pid(taskbar);
+    if pid == 0 { return Err(HiddenIconsError::TaskbarUnavailable); }
+    if let Some(panel) = visible_overflow_panel(pid)? {
+        if let Some(button) = tray_overflow_button(ui, taskbar, false) {
+            let _ = invoke_tray_button(&button);
+        } else {
+            let _ = PostMessageW(panel, WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        return Ok(());
+    }
+    if autohide && !reveal_taskbar(ui, taskbar) { return Err(HiddenIconsError::TaskbarUnavailable); }
+    if let Some(button) = tray_overflow_button(ui, taskbar, true)
+        .or_else(|| tray_overflow_button(ui, taskbar, false))
+    {
+        if window_pid(taskbar) != pid { return Err(HiddenIconsError::TaskbarUnavailable); }
+        if visible_overflow_panel(pid)?.is_some() { return Ok(()); }
+        if !invoke_tray_button(&button) { return Err(HiddenIconsError::PanelUnavailable); }
+        let until = Instant::now() + Duration::from_millis(1500);
+        loop {
+            if window_pid(taskbar) != pid { return Err(HiddenIconsError::TaskbarUnavailable); }
+            if visible_overflow_panel(pid)?.is_some() { return Ok(()); }
+            if Instant::now() >= until { return Err(HiddenIconsError::PanelUnavailable); }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if let Some(button) = FindWindowExW(taskbar, None, w!("TrayNotifyWnd"), PCWSTR::null()).ok()
+        .and_then(|tray| FindWindowExW(tray, None, w!("Button"), PCWSTR::null()).ok())
+    {
+        const BM_CLICK: u32 = 0x00F5;
+        if PostMessageW(button, BM_CLICK, WPARAM(0), LPARAM(0)).is_ok() {
+            return Ok(());
+        }
+    }
+    Err(HiddenIconsError::ButtonUnavailable)
+}
+
+/// 从侧边/常驻托盘按钮触发，已展开时收起，未展开时打开系统隐藏托盘图标面板。
+pub(crate) fn toggle_hidden_icons() -> Result<(), HiddenIconsError> {
+    use windows::{core::Interface, Win32::{System::Com::*, UI::{Accessibility::*, HiDpi::*}}};
+    let _interaction = match TRAY_INTERACTION.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Err(HiddenIconsError::Busy),
+    };
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().map_err(|_| HiddenIconsError::PanelUnavailable)?;
+        let dpi = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let result = (|| {
+            let taskbar = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null())
+                .map_err(|_| HiddenIconsError::TaskbarUnavailable)?;
+            let ui: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                .map_err(|_| HiddenIconsError::PanelUnavailable)?;
+            if let Ok(timed) = ui.cast::<IUIAutomation2>() {
+                let _ = timed.SetConnectionTimeout(2500);
+                let _ = timed.SetTransactionTimeout(2500);
+            }
+            toggle_hidden_icons_for_taskbar(&ui, taskbar, taskbar_autohide())
+        })();
+        if !dpi.0.is_null() { let _ = SetThreadDpiAwarenessContext(dpi); }
+        CoUninitialize();
+        result
+    }
+}
+
 /// 微信缩在托盘时：通过无障碍接口按下该账号自己的托盘按钮，由微信自己唤起主窗口。
 /// 不移动鼠标、不向微信发送内部消息、不注入、不读取内容；定位不到唯一按钮就放弃。
 /// 兼容新版 Win11 托盘与 Windows 10 / 早期 Win11 的旧式托盘。会阻塞几百毫秒，必须在后台线程调用。

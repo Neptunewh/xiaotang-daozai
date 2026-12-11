@@ -580,6 +580,11 @@ impl Shell {
             battery: self.sys.0,
             charging: self.sys.1,
             network: Some(self.system_state.network),
+            #[cfg(windows)]
+            network_kind: self.system_state.network_kind,
+            #[cfg(not(windows))]
+            network_kind: Default::default(),
+            input: self.input_state.current(),
             cursor,
             desktop_cursor,
             primary_down:{
@@ -1330,6 +1335,26 @@ impl eframe::App for Shell {
                 Cmd::ToggleMute=>{
                     #[cfg(windows)] daozai::system::toggle_mute();
                     self.volume_quiet=PollClock::now();
+                },
+                Cmd::ToggleTrayOverflow=>{
+                    #[cfg(windows)] daozai::system::toggle_tray_overflow();
+                },
+                Cmd::ToggleImeMode=>{
+                    #[cfg(windows)] daozai::system::toggle_ime_mode();
+                },
+                Cmd::SwitchInputMethod=>{
+                    #[cfg(windows)] daozai::system::switch_input_method();
+                },
+                Cmd::OpenNetworkFlyout=>{
+                    #[cfg(windows)] if open_path(std::path::Path::new("ms-availablenetworks:")).is_err() {
+                        let _ = open_path(std::path::Path::new("ms-settings:network"));
+                    }
+                },
+                Cmd::OpenNetworkSettings=>{
+                    #[cfg(windows)] let _ = open_path(std::path::Path::new("ms-settings:network"));
+                },
+                Cmd::OpenSoundSettings=>{
+                    #[cfg(windows)] let _ = open_path(std::path::Path::new("ms-settings:sound"));
                 },
                 Cmd::Copy(text)=>{ctx.copy_text(text);self.app.say(daozai::tr!("已复制", "Copied"));},
                 Cmd::Notify(title,body,sound)=>{

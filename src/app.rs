@@ -141,6 +141,8 @@ pub struct Env {
     pub charging: bool,
     /// 互联网连接状态；未知时不触发表情提醒。
     pub network: Option<bool>,
+    pub network_kind: model::NetworkKind,
+    pub input: Option<crate::input::State>,
     /// 光标位置（与 `frame` 传入的 `win` 同一坐标系）；不在窗口附近时为 None。
     pub cursor: Option<Pos2>,
     /// Windows 虚拟桌面中的鼠标物理坐标，跨屏时独立于岛体窗口。
@@ -187,7 +189,7 @@ impl Default for Env {
             t: 0.0,
             interaction_interval: crate::display_layout::DEFAULT_INTERACTION_INTERVAL,
             clock: String::new(), today: String::new(), date: String::new(),
-            battery: None, charging: false, network: None, cursor: None, desktop_cursor: None,
+            battery: None, charging: false, network: None, network_kind: model::NetworkKind::default(), input: None, cursor: None, desktop_cursor: None,
             cancel_position_drag: false, primary_down: None, idle_seconds: None, screen_locked: false,
             recording: false, fullscreen_hidden: false, island_hotkey_pressed: false, browser_at_top: None, media: NowPlaying::default(),
             volume: None, bt: Vec::new(), bt_ready: false, receivers: Vec::new(),
@@ -250,6 +252,18 @@ pub enum Cmd {
     SetVolume(u32),
     /// 切换系统静音。
     ToggleMute,
+    /// 打开或收起系统托盘隐藏图标。
+    ToggleTrayOverflow,
+    /// 切换前台输入法中英文模式。
+    ToggleImeMode,
+    /// 切换系统输入法。
+    SwitchInputMethod,
+    /// 打开系统可用网络面板。
+    OpenNetworkFlyout,
+    /// 打开系统网络设置。
+    OpenNetworkSettings,
+    /// 打开系统声音设置。
+    OpenSoundSettings,
     /// 音量命令携带点击时的播放器身份，避免切换歌曲来源后误调其他应用。
     MusicVolume(Transport,String),
     /// v0.5.5：账号清单变了，让外壳重新同步收信线程。
@@ -1124,6 +1138,10 @@ pub struct App {
     pub(crate) volume_ui: Option<(u32, bool)>,
     /// 拖动/滚轮刚改过音量，这段时间内系统回声不再单独弹一条。
     pub(crate) volume_quiet_until: f64,
+    /// 侧边/常驻音量按钮滚轮调节后短暂显示数字百分比的截止时间。
+    pub(crate) volume_wheel_until: f64,
+    /// 常驻区中悬停时不自动展开岛仔的交互矩形（例如移植的任务栏按钮）。
+    pub(crate) resident_interactive_rects: Vec<(model::Dock, Rect)>,
     /// 音量条填充的缓动量（0..1），让数值变化有「量感」。
     pub(crate) volume_a: f32,
     pub(crate) music_volume_ui: Option<(u32,bool)>,
@@ -1351,6 +1369,8 @@ impl App {
             started: false,
             volume_ui: None,
             volume_quiet_until: 0.0,
+            volume_wheel_until: 0.0,
+            resident_interactive_rects: Vec::new(),
             volume_a: 0.0,
             music_volume_ui: None,
             music_volume_quiet_until: 0.0,
@@ -2838,6 +2858,7 @@ impl App {
         // 放不下整组时不挤压其他常驻项，整组隐藏。
         let wireless_w=self.wireless_bar_width();
         if !wireless.is_empty()&&wireless_w<=self.resident_limit()-layout.width-12.0 {layout.append_bluetooth(wireless_w);}
+        layout.append_system_controls(self.settings.show_volume,self.settings.show_network,self.settings.show_ime,self.settings.show_tray_overflow);
         #[cfg(feature="sdk-js")]
         {
             let suppress = self.plugin_pins_suppressed(env);
@@ -3084,10 +3105,17 @@ impl App {
             self.hover_lock = true;
         }
         #[cfg(feature="sdk-js")]
-        let page_hover = page_hover && (self.open || self.pinned_displays.is_empty()
-            || !env.cursor.is_some_and(|point|self.pinned_entry_rects.iter().any(|(edge,rect)|*edge==dock && rect.contains(point))));
+        let pinned_interactive_hover = !self.pinned_displays.is_empty()
+            && env.cursor.is_some_and(|point| self.pinned_entry_rects.iter().any(|(edge, rect)| *edge == dock && rect.contains(point)));
+        #[cfg(not(feature="sdk-js"))]
+        let pinned_interactive_hover = false;
+        let resident_interactive_hover = env.cursor.is_some_and(|point| {
+            self.resident_interactive_rects.iter().any(|(edge, rect)| *edge == dock && rect.contains(point))
+        });
+        let page_hover = page_hover && (self.open || (!pinned_interactive_hover && !resident_interactive_hover));
         #[cfg(feature="sdk-js")]
         self.pinned_entry_rects.clear();
+        self.resident_interactive_rects.clear();
         let was_open = self.open;
         let mut hotkey_closed = false;
         if env.island_hotkey_pressed && can_keep_hover && !self.is_editing() && !island_prompt_pending {
@@ -4582,6 +4610,7 @@ impl App {
             if let Some(x)=layout.x[bar::PERFORMANCE] {self.performance_bar(&c,local_cx+x);}
             self.draw_wireless_bar(&c,local_cx,&layout);
             if let Some(x)=layout.x[bar::WEATHER] { self.draw_pill_weather(&c,local_cx+x,&layout); }
+            self.draw_taskbar_bar(&c,local_cx,&layout,env);
             #[cfg(feature="sdk-js")]
             {
                 let theme = self.pinned_canvas_theme();

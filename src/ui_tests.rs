@@ -8351,7 +8351,7 @@ fn weather_resident_settings_preserve_old_orders_and_the_status_switch(){
     let path=crate::model::config_dir().join("settings.txt");std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path,"resident_order=7,6,2,0,9,1\nshow_weather=0\n").unwrap();
     h.app.settings=crate::model::Settings::load();
-    let migrated=[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,crate::bar_layout::PERFORMANCE,crate::bar_layout::BLUETOOTH].map(crate::bar_layout::ResidentItem::Builtin);
+    let migrated=[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,crate::bar_layout::PERFORMANCE,crate::bar_layout::BLUETOOTH,crate::bar_layout::TRAY_OVERFLOW,crate::bar_layout::IME,crate::bar_layout::NETWORK,crate::bar_layout::VOLUME].map(crate::bar_layout::ResidentItem::Builtin);
     assert_eq!(h.app.settings.resident_order,migrated,"旧排列应在时钟后插入天气，在末尾补上无线电量");
     h.app.weather.snapshot=Some(crate::weather::Snapshot{temp:9.0,..Default::default()});
     assert!(h.app.weather_pill().is_none(),"状态开关关闭后天气不占常驻位置");
@@ -13269,4 +13269,226 @@ fn expand_speed_controls_hover_and_animation_in_both_visibility_modes() {
     settings.expand_speed = ExpandSpeed::Gentle;
     settings.save();
     assert_eq!(crate::model::Settings::load().expand_speed, ExpandSpeed::Gentle);
+}
+
+#[test]
+fn side_taskbar_buttons_stay_collapsed_and_handle_clicks_and_scroll() {
+    use crate::side_dock::{SideItem, SIDE_BAR_W, SIDE_H, SIDE_W};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.dock = crate::model::Dock::Right;
+    h.app.settings.island_shape = crate::model::IslandShape::Pill;
+    h.app.settings.show_tray_overflow = true;
+    h.app.settings.show_ime = true;
+    h.app.settings.show_network = true;
+    h.app.settings.show_volume = true;
+
+    let input_state = crate::input::State {
+        context: (1, 11),
+        layout: 0xe0200804,
+        profile: None,
+        native: Some(true),
+    };
+    let step = |h: &mut H, cursor: Option<Pos2>, events: Vec<egui::Event>| -> crate::app::FrameOut {
+        h.t += 1.0 / 60.0;
+        let mut raw_events = events;
+        if let Some(p) = cursor {
+            if !raw_events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))) {
+                raw_events.insert(0, egui::Event::PointerMoved(p));
+            }
+        }
+        let env = Env {
+            t: h.t,
+            clock: "09:41:00".into(),
+            today: "2026-11-04".into(),
+            date: "11月4日 周三".into(),
+            cursor,
+            network: Some(true),
+            network_kind: crate::model::NetworkKind::Wifi,
+            input: Some(input_state),
+            volume: Some((50, false)),
+            ..Default::default()
+        };
+        let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(SIDE_W, SIDE_H));
+        let raw = egui::RawInput {
+            screen_rect: Some(win),
+            time: Some(h.t),
+            focused: true,
+            events: raw_events,
+            ..Default::default()
+        };
+        let app = &mut h.app;
+        let mut out = None;
+        let output = h.ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
+                out = Some(app.frame(ui, win, &env));
+            });
+        });
+        h.shapes = output.shapes;
+        let out = out.unwrap();
+        h.cmds.extend(out.cmds.iter().cloned());
+        out
+    };
+
+    let away = Some(Pos2::new(SIDE_W / 2.0, SIDE_H - 5.0));
+    for _ in 0..60 {
+        step(&mut h, away, vec![]);
+    }
+    assert!(!h.app.open);
+
+    let items = h.app.side_items();
+    let total: f32 = items.iter().map(|i| i.height(h.app.settings.clock_seconds)).sum();
+    let bar_h = h.app.side_bar_len();
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(SIDE_W, SIDE_H));
+    let capsule = h.app.island_rect(win, SIDE_BAR_W, bar_h);
+    let mut y = capsule.top() + (bar_h - total) / 2.0;
+    let mut centers = Vec::new();
+    for item in &items {
+        let ih = item.height(h.app.settings.clock_seconds);
+        centers.push((*item, Pos2::new(capsule.center().x, y + ih / 2.0)));
+        y += ih;
+    }
+    let pos_of = |target: SideItem| centers.iter().find(|(i, _)| *i == target).unwrap().1;
+
+    // 悬停四个移植按钮及其贴边缝隙时，岛仔应保持收起不展开。
+    for target in [SideItem::TrayOverflow, SideItem::Ime, SideItem::Network, SideItem::Volume] {
+        let p = pos_of(target);
+        for _ in 0..60 {
+            step(&mut h, Some(p), vec![]);
+        }
+        assert!(!h.app.open, "{target:?} 悬停不应自动展开");
+        let edge_p = Pos2::new(SIDE_W - 0.5, p.y);
+        for _ in 0..60 {
+            step(&mut h, Some(edge_p), vec![]);
+        }
+        assert!(!h.app.open, "{target:?} 贴边缝隙悬停不应自动展开");
+    }
+
+    // 悬停非移植区域（时钟）仍应正常展开，移开后收起。
+    let clock_p = pos_of(SideItem::Clock);
+    for _ in 0..60 {
+        step(&mut h, Some(clock_p), vec![]);
+    }
+    assert!(h.app.open && h.app.progress() > 0.95, "非按钮区域悬停应正常展开");
+    for _ in 0..90 {
+        step(&mut h, away, vec![]);
+    }
+    assert!(!h.app.open && h.app.progress() < 0.05);
+
+    let click = |h: &mut H, p: Pos2, button: egui::PointerButton| {
+        h.cmds.clear();
+        step(h, Some(p), vec![
+            egui::Event::PointerMoved(p),
+            egui::Event::PointerButton { pos: p, button, pressed: true, modifiers: Default::default() },
+        ]);
+        step(h, Some(p), vec![
+            egui::Event::PointerMoved(p),
+            egui::Event::PointerButton { pos: p, button, pressed: false, modifiers: Default::default() },
+        ]);
+    };
+
+    // 托盘隐藏图标：左键切换托盘。
+    click(&mut h, pos_of(SideItem::TrayOverflow), egui::PointerButton::Primary);
+    assert!(h.cmds.contains(&crate::app::Cmd::ToggleTrayOverflow));
+    assert!(!h.app.open);
+
+    // 输入法：左键切换中英文，右键切换输入法。
+    click(&mut h, pos_of(SideItem::Ime), egui::PointerButton::Primary);
+    assert!(h.cmds.contains(&crate::app::Cmd::ToggleImeMode));
+    click(&mut h, pos_of(SideItem::Ime), egui::PointerButton::Secondary);
+    assert!(h.cmds.contains(&crate::app::Cmd::SwitchInputMethod));
+
+    // 网络：左键打开可用网络，右键打开网络设置。
+    click(&mut h, pos_of(SideItem::Network), egui::PointerButton::Primary);
+    assert!(h.cmds.contains(&crate::app::Cmd::OpenNetworkFlyout));
+    click(&mut h, pos_of(SideItem::Network), egui::PointerButton::Secondary);
+    assert!(h.cmds.contains(&crate::app::Cmd::OpenNetworkSettings));
+
+    // 音量：左键静音，滚轮向上加音量，右键打开声音设置。
+    let vol_p = pos_of(SideItem::Volume);
+    click(&mut h, vol_p, egui::PointerButton::Primary);
+    assert!(h.cmds.contains(&crate::app::Cmd::ToggleMute));
+    assert_eq!(h.app.volume_ui, Some((50, true)));
+
+    h.cmds.clear();
+    step(&mut h, Some(vol_p), vec![
+        egui::Event::PointerMoved(vol_p),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, 120.0),
+            modifiers: Default::default(),
+        },
+    ]);
+    assert!(h.cmds.contains(&crate::app::Cmd::SetVolume(54)));
+    assert_eq!(h.app.volume_ui, Some((54, false)));
+
+    click(&mut h, vol_p, egui::PointerButton::Secondary);
+    assert!(h.cmds.contains(&crate::app::Cmd::OpenSoundSettings));
+    assert!(!h.app.open);
+}
+
+#[test]
+fn taskbar_button_settings_persist_and_reorder() {
+    use crate::bar_layout::{BATTERY, BLUETOOTH, CLOCK, FOCUS, IME, MUSIC, NETWORK, PERFORMANCE, PET, QUOTA, ResidentItem, TRAY_OVERFLOW, VOLUME, WEATHER};
+    use crate::side_dock::SideItem;
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    let defaults = crate::model::Settings::default();
+    assert!(!defaults.show_tray_overflow && !defaults.show_ime && !defaults.show_network && !defaults.show_volume);
+
+    h.app.settings.dock = crate::model::Dock::Right;
+    h.app.settings.show_tray_overflow = true;
+    h.app.settings.show_ime = true;
+    h.app.settings.show_network = true;
+    h.app.settings.show_volume = true;
+    h.app.settings.save();
+
+    let reloaded = crate::model::Settings::load();
+    assert!(reloaded.show_tray_overflow && reloaded.show_ime && reloaded.show_network && reloaded.show_volume);
+
+    assert_eq!(
+        h.app.side_items(),
+        vec![
+            SideItem::Clock,
+            SideItem::TrayOverflow,
+            SideItem::Ime,
+            SideItem::Network,
+            SideItem::Volume,
+        ]
+    );
+    assert!((h.app.side_bar_len() - (14.0 + 32.0 + 22.0 + 24.0 + 22.0 + 24.0)).abs() < 0.01);
+
+    h.app.settings.resident_order = [
+        VOLUME, NETWORK, IME, TRAY_OVERFLOW,
+        CLOCK, WEATHER, BATTERY, PERFORMANCE,
+        MUSIC, FOCUS, QUOTA, BLUETOOTH, PET,
+    ].map(ResidentItem::Builtin).to_vec();
+    assert_eq!(
+        h.app.side_items(),
+        vec![
+            SideItem::Volume,
+            SideItem::Network,
+            SideItem::Ime,
+            SideItem::TrayOverflow,
+            SideItem::Clock,
+        ]
+    );
+
+    let mut ids = [false; 4];
+    let _ = h.ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(700.0, 300.0))),
+            time: Some(0.1),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                h.app.resident_order_settings(ui);
+                for (idx, slot) in [TRAY_OVERFLOW, IME, NETWORK, VOLUME].into_iter().enumerate() {
+                    ids[idx] = ui.ctx().read_response(ui.id().with(("resident-icon", slot))).is_some();
+                }
+            });
+        },
+    );
+    assert!(ids.into_iter().all(|present| present), "开启后的四个移植按钮应出现在常驻顺序条中");
 }

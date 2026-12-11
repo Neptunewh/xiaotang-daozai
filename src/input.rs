@@ -61,9 +61,22 @@ impl State {
         let length=ImmGetDescriptionW(HKL(self.layout as _),Some(&mut name)) as usize;
         (length!=0).then(||String::from_utf16_lossy(&name[..length]))
     }}
-    fn label(self)->&'static str {
+    pub fn label(self)->&'static str {
         if self.native==Some(false){return "英语";}
         match self.layout&0x3ff {4=>"中文",9=>"英语",17=>"日语",18=>"韩语",_=>"已切换"}
+    }
+    pub fn short_label(self) -> &'static str {
+        if self.native == Some(false) { return "英"; }
+        match self.layout & 0x3ff {
+            4 => "中",
+            9 => "英",
+            17 => "日",
+            18 => "韩",
+            _ => "A",
+        }
+    }
+    pub fn full_label(self) -> &'static str {
+        self.label()
     }
     #[cfg(windows)]
     pub fn read()->Option<Self>{Self::read_details(true)}
@@ -118,6 +131,7 @@ fn active_profile(layout:usize)->Option<(u128,u128)>{
 pub struct Monitor {last:Option<State>}
 impl Monitor {
     pub fn new(initial:Option<State>)->Self {Self{last:initial}}
+    pub fn current(&self) -> Option<State> { self.last }
     pub fn observe(&mut self,next:Option<State>,manual:bool)->Option<&'static str>{
         let mut next=next.filter(|state|state.layout!=0)?;
         if self.last.is_some_and(|old|old.context!=next.context){
@@ -139,6 +153,10 @@ static SWITCH_AT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(
 pub(crate) fn switch_recent()->bool {
     let at=SWITCH_AT.load(std::sync::atomic::Ordering::Relaxed);
     at!=0 && unsafe{windows::Win32::System::SystemInformation::GetTickCount64()}.saturating_sub(at)<=500
+}
+#[cfg(windows)]
+pub(crate) fn mark_switched() {
+    SWITCH_AT.store(unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[derive(Default)]
@@ -370,6 +388,16 @@ mod tests {
         let listener=Shortcuts::start().expect("应能注册输入切换按键监听");
         assert!(!listener.allows((1,11)));
         drop(listener);
+    }
+    #[test]
+    fn short_label_reflects_language_and_alphanumeric_mode() {
+        assert_eq!(chinese(Some(true)).short_label(), "中");
+        assert_eq!(chinese(Some(false)).short_label(), "英");
+        assert_eq!(chinese(None).short_label(), "中");
+        assert_eq!(State { context: (1, 11), layout: 0x04090409, profile: None, native: None }.short_label(), "英");
+        assert_eq!(State { context: (1, 11), layout: 0x04110411, profile: None, native: Some(true) }.short_label(), "日");
+        assert_eq!(State { context: (1, 11), layout: 0x04120412, profile: None, native: Some(true) }.short_label(), "韩");
+        assert_eq!(State { context: (1, 11), layout: 0x040c040c, profile: None, native: None }.short_label(), "A");
     }
     #[cfg(windows)]
     #[test]

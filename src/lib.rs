@@ -88,6 +88,7 @@ pub mod performance;
 mod performance_ui;
 mod resident_settings;
 mod resident_date;
+mod taskbar_buttons;
 mod avoidance;
 mod focus_bar;
 #[cfg(windows)]

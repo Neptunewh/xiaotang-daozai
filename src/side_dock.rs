@@ -26,6 +26,7 @@ pub const SIDE_HALF_EXTENT: f32 = 150.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SideItem {
     Clock, Date(f32), Weather, Battery, Music, Focus, Bell, Wireless, Performance(f32),
+    TrayOverflow, Ime, Network, Volume,
     #[cfg(feature="sdk-js")]
     Pinned(usize),
     /// AI 额度：账号下标（None 为「+N」）与高度。
@@ -37,7 +38,7 @@ impl SideItem {
         match self {
             #[cfg(feature="sdk-js")]
             Self::Pinned(_) => PINNED_HEIGHT,
-            Self::Performance(h) | Self::Date(h) => h, Self::Clock => if clock_seconds {46.0}else{32.0}, Self::Weather => 40.0, Self::Wireless=>37.0, Self::Battery => 20.0, Self::Music => 18.0, Self::Focus => 22.0, Self::Bell => 22.0, Self::Quota(_, h) => h }
+            Self::Performance(h) | Self::Date(h) => h, Self::Clock => if clock_seconds {46.0}else{32.0}, Self::Weather => 40.0, Self::Wireless=>37.0, Self::Battery => 20.0, Self::Music => 18.0, Self::Focus => 22.0, Self::Bell => 22.0, Self::TrayOverflow => 22.0, Self::Ime => 24.0, Self::Network => 22.0, Self::Volume => 24.0, Self::Quota(_, h) => h }
     }
 }
 
@@ -61,6 +62,10 @@ impl App {
         if self.media.is_music() { items.push(SideItem::Music); }
         if self.pomo.running { items.push(SideItem::Focus); }
         items.extend(self.quota_side_items().into_iter().map(|(index, h)| SideItem::Quota(index, h)));
+        if self.settings.show_tray_overflow { items.push(SideItem::TrayOverflow); }
+        if self.settings.show_ime { items.push(SideItem::Ime); }
+        if self.settings.show_network { items.push(SideItem::Network); }
+        if self.settings.show_volume { items.push(SideItem::Volume); }
         if self.notification_bell().is_some() { items.push(SideItem::Bell); }
         #[cfg(feature="sdk-js")]
         items.extend((0..self.pinned_displays.len()).map(SideItem::Pinned));
@@ -75,6 +80,10 @@ impl App {
                     SideItem::Wireless => bar::BLUETOOTH,
                     SideItem::Performance(_) => bar::PERFORMANCE,
                     SideItem::Quota(..) => bar::QUOTA,
+                    SideItem::TrayOverflow => bar::TRAY_OVERFLOW,
+                    SideItem::Ime => bar::IME,
+                    SideItem::Network => bar::NETWORK,
+                    SideItem::Volume => bar::VOLUME,
                     SideItem::Bell => bar::BELL,
                     #[cfg(feature="sdk-js")]
                     SideItem::Pinned(index) => return self.settings.resident_order.iter().position(|entry| {
@@ -186,6 +195,10 @@ impl App {
                 }
                 SideItem::Performance(h) => self.side_performance(c,cx,mid,h),
                 SideItem::Quota(index, h) => self.draw_quota_side(c, cx, mid, h, index),
+                SideItem::TrayOverflow => self.draw_taskbar_button(c, cx, mid, width, h, true, bar::TRAY_OVERFLOW, env),
+                SideItem::Ime => self.draw_taskbar_button(c, cx, mid, width, h, true, bar::IME, env),
+                SideItem::Network => self.draw_taskbar_button(c, cx, mid, width, h, true, bar::NETWORK, env),
+                SideItem::Volume => self.draw_taskbar_button(c, cx, mid, width, h, true, bar::VOLUME, env),
                 #[cfg(feature="sdk-js")]
                 SideItem::Pinned(index) => if let Some(display) = self.pinned_displays.get(index) {
                     let width = display.side_width(width);
