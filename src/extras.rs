@@ -3156,7 +3156,7 @@ impl App {
                                 // 换边后偏移的含义变了（水平 ↔ 上下），回到居中。
                                 if settings_segmented(ui,&mut self.settings.dock,&docks,64.0) {self.settings.island_offset=0;}
                             });
-                            if self.settings.dock.is_side() {settings_hint(ui,crate::tr!("左右停靠时竖向排列；吉祥物和岛上歌词在顶部或底部停靠时显示。", "Side docking uses a vertical layout. Dock at the top or bottom for the mascot and lyrics."));}
+                            if self.settings.dock.is_side() {settings_hint(ui,crate::tr!("左右停靠时竖向排列（岛上歌词竖排显示）；吉祥物在顶部或底部停靠时显示。", "Side docking uses a vertical layout (island lyrics display vertically). Dock at the top or bottom for the mascot."));}
                             let side=self.settings.dock.is_side();
                             settings_control_row(ui,if side{crate::tr!("上下位置", "Vertical")}else{crate::tr!("水平位置", "Horizontal")},56.0,|ui|{
                                 ui.horizontal_wrapped(|ui|{

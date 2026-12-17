@@ -13492,3 +13492,231 @@ fn taskbar_button_settings_persist_and_reorder() {
     );
     assert!(ids.into_iter().all(|present| present), "开启后的四个移植按钮应出现在常驻顺序条中");
 }
+
+#[test]
+fn side_dock_vertical_island_lyrics_show_synced_lines_and_keep_taskbar_buttons() {
+    use crate::side_dock::{SideItem, SIDE_BAR_W, SIDE_H, SIDE_W};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.dock = crate::model::Dock::Right;
+    h.app.settings.island_lyrics = true;
+    h.app.settings.show_clock = true;
+    h.app.settings.show_battery = true;
+    h.app.settings.show_tray_overflow = true;
+    h.app.settings.show_ime = true;
+    h.app.settings.show_network = true;
+    h.app.settings.show_volume = true;
+    h.power = (Some(80), false);
+    h.media.title = "晴天".into();
+    h.media.artist = "周杰伦".into();
+    h.media.playing = true;
+    h.media.duration = 200.0;
+    h.media.position = 6.0;
+    h.media.source = "cloudmusic.exe".into();
+    h.media.sampled_at = Some(std::time::Instant::now());
+
+    let input_state = crate::input::State {
+        context: (1, 10),
+        layout: 0x0804_0804,
+        profile: None,
+        native: Some(true),
+    };
+    let step = |h: &mut H, cursor: Option<Pos2>, raw_events: Vec<egui::Event>| {
+        h.t += 1.0 / 60.0;
+        h.cursor = cursor;
+        let env = Env {
+            t: h.t,
+            clock: "09:41:00".into(),
+            today: "2026-11-04".into(),
+            date: "11月4日 周三".into(),
+            cursor,
+            battery: h.power.0,
+            charging: h.power.1,
+            media: h.media.clone(),
+            network: Some(true),
+            network_kind: crate::model::NetworkKind::Wifi,
+            input: Some(input_state),
+            volume: Some((50, false)),
+            ..Default::default()
+        };
+        let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(SIDE_W, SIDE_H));
+        let raw = egui::RawInput {
+            screen_rect: Some(win),
+            time: Some(h.t),
+            focused: true,
+            events: raw_events,
+            ..Default::default()
+        };
+        let app = &mut h.app;
+        let mut out = None;
+        let output = h.ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
+                out = Some(app.frame(ui, win, &env));
+            });
+        });
+        h.shapes = output.shapes;
+        let out = out.unwrap();
+        h.cmds.extend(out.cmds.iter().cloned());
+        out
+    };
+
+    let away = Some(Pos2::new(SIDE_W / 2.0, SIDE_H - 5.0));
+    step(&mut h, away, vec![]);
+    h.app.set_lyrics(
+        "晴天",
+        "周杰伦",
+        200.0,
+        crate::lyrics::parse_lrc(
+            "[00:05.00]慢慢走过这段时光\n[00:20.00]故事的小黄花 从出生那年就飘着 童年的荡秋千 随记忆一直晃到现在\n[00:40.00]\n[00:50.00]愿风带你去远方",
+        ),
+    );
+    for _ in 0..60 {
+        step(&mut h, away, vec![]);
+    }
+    assert!(!h.app.open);
+    assert!(!h.app.compact_notices(), "侧边停靠不使用顶部歌词旁的小图标提示");
+
+    let items = h.app.side_items();
+    assert!(matches!(items.first(), Some(SideItem::Lyrics(_))));
+    assert_eq!(
+        &items[1..],
+        &[SideItem::TrayOverflow, SideItem::Ime, SideItem::Network, SideItem::Volume]
+    );
+    assert!(
+        !items.iter().any(|i| matches!(i, SideItem::Clock | SideItem::Battery | SideItem::Music)),
+        "侧边歌词激活时应隐藏除任务栏按钮外的其他常驻项: {items:?}"
+    );
+
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(SIDE_W, SIDE_H));
+    let bar_h = h.app.side_bar_len();
+    let capsule = h.app.island_rect(win, SIDE_BAR_W, bar_h);
+    let rendered_texts = |shapes: &[egui::epaint::ClippedShape]| -> Vec<(String, Pos2)> {
+        shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t)
+                    if t.opacity_factor > 0.5 && s.clip_rect.contains(t.visual_bounding_rect().center()) =>
+                {
+                    Some((t.galley.text().to_owned(), t.visual_bounding_rect().center()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    // 1. 短句逐字竖排，处于 36px 侧边胶囊内。
+    let chars = rendered_texts(&h.shapes);
+    let mut prev_y = f32::NEG_INFINITY;
+    for ch in ["慢", "慢", "走", "过", "这", "段", "时", "光"] {
+        let pos = chars
+            .iter()
+            .filter(|(t, _)| t == ch)
+            .map(|(_, p)| *p)
+            .find(|p| p.y > prev_y)
+            .unwrap_or_else(|| panic!("应按从上到下顺序渲染字形 '{ch}': {chars:?}"));
+        assert!(pos.x >= capsule.left() && pos.x <= capsule.right(), "文字应留在侧边胶囊内部: {pos:?}, capsule={capsule:?}");
+        prev_y = pos.y;
+    }
+
+    // 2. 长句按时间进度分两页。
+    h.media.position = 22.0;
+    for _ in 0..40 {
+        step(&mut h, away, vec![]);
+    }
+    let page1 = rendered_texts(&h.shapes);
+    assert!(page1.iter().any(|(t, _)| t == "故") && page1.iter().any(|(t, _)| t == "飘"), "前半段应显示第一页: {page1:?}");
+    assert!(!page1.iter().any(|(t, _)| t == "现"), "前半段不应提前显示第二页结尾");
+
+    h.media.position = 35.0;
+    for _ in 0..40 {
+        step(&mut h, away, vec![]);
+    }
+    let page2 = rendered_texts(&h.shapes);
+    assert!(page2.iter().any(|(t, _)| t == "童") && page2.iter().any(|(t, _)| t == "现"), "后半段应切换到第二页: {page2:?}");
+    assert!(!page2.iter().any(|(t, _)| t == "故"), "切换第二页后不应残留第一页字符");
+
+    // 3. 前奏 / 间奏状态文字正常竖排显示。
+    h.media.position = 2.0;
+    for _ in 0..40 {
+        step(&mut h, away, vec![]);
+    }
+    let intro = rendered_texts(&h.shapes);
+    assert!(intro.iter().any(|(t, _)| t == "前") && intro.iter().any(|(t, _)| t == "奏"), "前奏状态应竖排显示: {intro:?}");
+
+    h.media.position = 42.0;
+    for _ in 0..40 {
+        step(&mut h, away, vec![]);
+    }
+    let interlude = rendered_texts(&h.shapes);
+    assert!(interlude.iter().any(|(t, _)| t == "间") && interlude.iter().any(|(t, _)| t == "奏"), "间奏状态应竖排显示: {interlude:?}");
+
+    // 4. 悬停并点击底部任务栏音量按钮，胶囊仍保持收起并正常触发静音命令。
+    let items = h.app.side_items();
+    let total: f32 = items.iter().map(|i| i.height(h.app.settings.clock_seconds)).sum();
+    let bar_h = h.app.side_bar_len();
+    let capsule = h.app.island_rect(win, SIDE_BAR_W, bar_h);
+    let mut y = capsule.top() + (bar_h - total) / 2.0;
+    let mut lyrics_center = Pos2::ZERO;
+    let mut vol_center = Pos2::ZERO;
+    for item in &items {
+        let ih = item.height(h.app.settings.clock_seconds);
+        match item {
+            SideItem::Lyrics(_) => lyrics_center = Pos2::new(capsule.center().x, y + ih / 2.0),
+            SideItem::Volume => vol_center = Pos2::new(capsule.center().x, y + ih / 2.0),
+            _ => {}
+        }
+        y += ih;
+    }
+    for _ in 0..60 {
+        step(&mut h, Some(vol_center), vec![]);
+    }
+    assert!(!h.app.open, "悬停保留的任务栏按钮不应自动展开");
+    h.cmds.clear();
+    step(&mut h, Some(vol_center), vec![
+        egui::Event::PointerMoved(vol_center),
+        egui::Event::PointerButton { pos: vol_center, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
+    ]);
+    step(&mut h, Some(vol_center), vec![
+        egui::Event::PointerMoved(vol_center),
+        egui::Event::PointerButton { pos: vol_center, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() },
+    ]);
+    assert!(h.cmds.contains(&crate::app::Cmd::ToggleMute));
+    assert!(!h.app.open);
+
+    // 5. 悬停歌词区域正常展开，且展开的音乐页显示「岛上歌词」开关按钮。
+    for _ in 0..60 {
+        step(&mut h, Some(lyrics_center), vec![]);
+    }
+    assert!(h.app.open && h.app.progress() > 0.95, "悬停歌词区域应正常展开");
+    h.app.show_page(crate::app::MUSIC_PAGE);
+    for _ in 0..10 {
+        step(&mut h, Some(lyrics_center), vec![]);
+    }
+    let expanded_texts = rendered_texts(&h.shapes);
+    assert!(expanded_texts.iter().any(|(t, _)| t == "岛上歌词"), "侧边停靠展开音乐页应提供「岛上歌词」按钮: {expanded_texts:?}");
+
+    // 收起后暂停：恢复常规常驻项（含时钟与电量）。
+    for _ in 0..320 {
+        step(&mut h, away, vec![]);
+    }
+    assert!(!h.app.open);
+    h.media.playing = false;
+    step(&mut h, away, vec![]);
+    let paused_items = h.app.side_items();
+    assert!(!paused_items.iter().any(|i| matches!(i, SideItem::Lyrics(_))));
+    assert!(paused_items.contains(&SideItem::Clock) && paused_items.contains(&SideItem::Battery));
+
+    // 6. 无同步歌词时竖排兜底显示歌名。
+    h.media.title = "稻香".into();
+    h.media.artist = "周杰伦".into();
+    h.media.duration = 223.0;
+    h.media.position = 10.0;
+    h.media.playing = true;
+    h.app.ly = Default::default();
+    for _ in 0..40 {
+        step(&mut h, away, vec![]);
+    }
+    let fallback = rendered_texts(&h.shapes);
+    assert!(fallback.iter().any(|(t, _)| t == "稻") && fallback.iter().any(|(t, _)| t == "香"), "无同步歌词应竖排兜底显示歌名: {fallback:?}");
+}
+

@@ -636,6 +636,14 @@ pub(crate) struct LyricsJob {
     cached:Option<lyrics::Lyrics>,native_only:bool,manual:bool,
 }
 
+pub(crate) struct IslandLyricContent {
+    pub index: Option<usize>,
+    pub text: String,
+    pub is_title: bool,
+    pub is_accent_white: bool,
+    pub progress: f32,
+}
+
 #[derive(Default)]
 pub(crate) struct LyricsState {
     pub key: String,
@@ -2499,12 +2507,12 @@ impl App {
         else {crate::smtc::POLL_BACKGROUND}
     }
 
-    fn island_lyrics_active(&self)->bool {
-        if self.side() {return false;}
+    pub(crate) fn island_lyrics_active(&self)->bool {
         self.settings.island_lyrics && self.settings.visible_pages[0] && self.media.is_music() && self.media.playing
             && !self.browser_minimal_active
     }
     pub(crate) fn compact_notices(&self)->bool {
+        if self.side() { return false; }
         #[cfg(windows)]
         if self.notice.as_ref().is_some_and(|a| matches!(a.source, crate::extras::AlertSource::Plugin { .. })) {
             return false;
@@ -2530,10 +2538,60 @@ impl App {
         (!text.is_empty()).then_some((index,text))
     }
 
+    pub(crate) fn island_lyric_content(&self) -> IslandLyricContent {
+        let current = self.island_lyric();
+        let limited = self.music_lyrics_limited();
+        let lyrics = self.ly.lyrics.as_ref().filter(|lyrics| {
+            !limited
+                && lyric_key_matches(&self.ly.key, &self.media)
+                && lyrics.synced
+                && lyrics.lines.iter().any(|line| !line.text.trim().is_empty())
+        });
+        let is_title = lyrics.is_none();
+        let text = if let Some((_, line)) = current {
+            line.to_owned()
+        } else if let Some(lyrics) = lyrics {
+            if lyrics.index_at(self.lyric_position()).is_none() {
+                crate::tr!("前奏", "Intro").to_owned()
+            } else {
+                crate::tr!("间奏", "Interlude").to_owned()
+            }
+        } else {
+            self.media.title.trim().to_owned()
+        };
+        let progress = if let Some((index, _)) = current {
+            if let Some(lyrics) = lyrics {
+                let start = lyrics.lines[index].t;
+                let end = lyrics
+                    .lines
+                    .iter()
+                    .skip(index + 1)
+                    .find(|line| line.t > start)
+                    .map_or(self.media.duration as f32, |line| line.t);
+                if end > start {
+                    ((self.lyric_position() - start) / (end - start)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        IslandLyricContent {
+            index: current.map(|(index, _)| index),
+            text,
+            is_title,
+            is_accent_white: current.is_some() || is_title,
+            progress,
+        }
+    }
+
     fn update_island_lyric_layout(&mut self,ctx:&egui::Context) {
         #[cfg(feature="sdk-js")]
         self.island_lyric_style_map.clear();
-        if !self.island_lyrics_active(){self.island_lyric_layout=None;return;}
+        if self.side() || !self.island_lyrics_active(){self.island_lyric_layout=None;return;}
         let current=self.island_lyric();
         let limited=self.music_lyrics_limited();
         let lyrics=self.ly.lyrics.as_ref().filter(|lyrics|!limited && lyric_key_matches(&self.ly.key,&self.media)
@@ -2633,7 +2691,7 @@ impl App {
         }
         if self.side() {
             // 左右停靠：竖向胶囊（通知仍是贴边滑出的横向卡片，见上）。
-            return self.side_base_size(self.effective_minimal()&&self.notification_bell().is_none());
+            return self.side_base_size(self.effective_minimal()&&!self.island_lyrics_active()&&self.notification_bell().is_none());
         }
         if self.island_lyrics_active() {
             (self.lyric_bar_width(),BAR_H)
@@ -3306,7 +3364,7 @@ impl App {
 
         let mut top_bar_notice=None;
         let banner=!self.compact_notices()&&self.notice.is_some()&&!self.open;
-        let restoring_lyrics=!self.open&&self.notice.is_none()&&self.island_lyrics_active()&&self.hud_notice.as_ref().is_some_and(|a|a.meeting.is_some()||a.source!=crate::extras::AlertSource::Internal);
+        let restoring_lyrics=!self.side()&&!self.open&&self.notice.is_none()&&self.island_lyrics_active()&&self.hud_notice.as_ref().is_some_and(|a|a.meeting.is_some()||a.source!=crate::extras::AlertSource::Internal);
         let fading_hud=!self.compact_notices()&&!self.open&&self.hud_notice.as_ref().is_some_and(|a|a.is_hud())&&(banner||self.hud_alpha>0.003);
         if fading_hud {
             let from=self.resident.target.width;let to=HUD_W+self.pet_space();
@@ -4451,7 +4509,7 @@ impl App {
         let fitted=base.scaled(local_cx,15.0,lerp(fit,1.0,p));
         let base=&fitted;
         let lyric=self.island_lyric().map(|(index,_)|index);
-        let lyric_alpha=if self.island_lyrics_active() {1.0-smoothstep(0.0,0.35,p)}else{0.0};
+        let lyric_alpha=if !self.side() && self.island_lyrics_active() {1.0-smoothstep(0.0,0.35,p)}else{0.0};
         if let Some(galley)=self.island_lyric_layout.clone().filter(|_|lyric_alpha>0.003) {
             let c=base.faded(lyric_alpha);
             let content_width=self.lyric_bar_width()-self.lyric_focus_space();
@@ -4666,7 +4724,7 @@ impl App {
     fn resident_header(&mut self, base: &Card, panel: Rect, cx: f32, p: f32, reveal: f32, env: &Env, resident_day: Option<&ResidentDay>) {
         if !self.side() {self.shared_header(base,cx,p,reveal,env,resident_day);return;}
         let bar_alpha=1.0-smoothstep(0.0,0.3,p);
-        let minimal=self.effective_minimal()&&self.notification_bell().is_none();
+        let minimal=self.effective_minimal()&&!self.island_lyrics_active()&&self.notification_bell().is_none();
         if bar_alpha>0.004 && !minimal {
             let c=base.shifted(panel.min.x-base.origin.x,panel.min.y-base.origin.y).faded(bar_alpha);
             let c=if bar_alpha<0.8 {c.ghost()} else {c};

@@ -254,8 +254,7 @@ impl App {
                 self.settings.save();
             }
         }
-        // 岛上歌词是横向的，只在顶部停靠时提供。
-        if has && !self.side() {
+        if has {
             let on=self.settings.island_lyrics;
             let (button,button_card)=paint::material_capsule(c,279.0,108.0,68.0,20.0,"m-island-lyrics",
                 if on {Color32::from_gray(39)}else{Color32::from_gray(22)},Color32::from_gray(47),
