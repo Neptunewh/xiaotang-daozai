@@ -605,8 +605,13 @@ fn surface_needs_outline_clip(backend:Option<eframe::wgpu::Backend>,vendor:&str,
     })
 }
 
-/// 只识别同屏顶部的宽条窗口，普通弹窗、全屏窗口和其他屏幕不触发抬高。
-unsafe fn top_bar_above(hwnd:HWND,bounds:crate::display_layout::Bounds,target:Option<RECT>)->bool {
+/// 只识别同屏边缘的任务栏/宽条窗口，普通弹窗、全屏窗口和其他屏幕不触发抬高。
+unsafe fn dock_bar_above(
+    hwnd: HWND,
+    bounds: crate::display_layout::Bounds,
+    dock: crate::model::Dock,
+    target: Option<RECT>,
+) -> bool {
     use windows::Win32::Graphics::Gdi::{GetWindowRgnBox, NULLREGION};
     use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 
@@ -620,6 +625,8 @@ unsafe fn top_bar_above(hwnd:HWND,bounds:crate::display_layout::Bounds,target:Op
         island.bottom=island.bottom.min(target.bottom);
         if island.left>=island.right || island.top>=island.bottom {return false;}
     }
+    let screen_w = bounds.right - bounds.left;
+    let screen_h = bounds.bottom - bounds.top;
     let mut current=hwnd;
     let click_through=(WS_EX_LAYERED|WS_EX_TRANSPARENT).0 as isize;
     while let Ok(previous)=GetWindow(current,GW_HWNDPREV) {
@@ -629,15 +636,40 @@ unsafe fn top_bar_above(hwnd:HWND,bounds:crate::display_layout::Bounds,target:Op
             || !IsWindowVisible(current).as_bool() || !IsWindowEnabled(current).as_bool() {continue;}
         let mut bar=RECT::default();
         if GetWindowRect(current,&mut bar).is_ok()
-            && bar.top<=bounds.top && bar.bottom>bounds.top
-            && bar.bottom-bar.top<=(bounds.bottom-bounds.top)/8
-            && bar.right-bar.left>=(bounds.right-bounds.left)/2
             && bar.left<island.right && bar.right>island.left
             && bar.top<island.bottom && bar.bottom>island.top {
-            return true;
+            let matches_edge = match dock {
+                crate::model::Dock::Top => {
+                    bar.top <= bounds.top && bar.bottom > bounds.top
+                        && bar.bottom - bar.top <= screen_h / 8
+                        && bar.right - bar.left >= screen_w / 2
+                }
+                crate::model::Dock::Bottom => {
+                    bar.bottom >= bounds.bottom && bar.top < bounds.bottom
+                        && bar.bottom - bar.top <= screen_h / 8
+                        && bar.right - bar.left >= screen_w / 2
+                }
+                crate::model::Dock::Left => {
+                    bar.left <= bounds.left && bar.right > bounds.left
+                        && bar.right - bar.left <= screen_w / 8
+                        && bar.bottom - bar.top >= screen_h / 2
+                }
+                crate::model::Dock::Right => {
+                    bar.right >= bounds.right && bar.left < bounds.right
+                        && bar.right - bar.left <= screen_w / 8
+                        && bar.bottom - bar.top >= screen_h / 2
+                }
+            };
+            if matches_edge {
+                return true;
+            }
         }
     }
     false
+}
+
+unsafe fn top_bar_above(hwnd:HWND,bounds:crate::display_layout::Bounds,target:Option<RECT>)->bool {
+    dock_bar_above(hwnd, bounds, crate::model::Dock::Top, target)
 }
 
 /// 兼容后端的分层窗口状态。Direct3D 首帧交付前先保持主窗口的区域为空。
