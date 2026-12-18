@@ -1196,12 +1196,25 @@ impl eframe::App for Shell {
             window_timings=Some((timings,hover_start-repaint_start,now-hover_start));
             _frame.root_window_offset=native.paint_offset();
             native.set_page_scroll_area(out.page_scroll_area.filter(|_| interactive && out.expanded),ppp);
-            if !self.hidden && self.app.settings.dock==daozai::model::Dock::Top {
+            if !self.hidden {
+                let dock=self.app.settings.dock;
                 let on_top=self.app.settings.avoid_top_bar && self.app.settings.top_bar_on_top;
-                if let Some(display)=daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id)
-                    .filter(|_|on_top || out.top_bar_notice.is_some()) {
-                    let notice=out.top_bar_notice.filter(|_|!on_top).map(|rect|(rect,ppp));
-                    native.keep_above_top_bar(display.bounds,notice);
+                let has_taskbar_buttons=dock!=daozai::model::Dock::Top && (
+                    self.app.settings.show_volume
+                    || self.app.settings.show_network
+                    || self.app.settings.show_ime
+                    || self.app.settings.show_tray_overflow
+                );
+                let check_dock=if dock==daozai::model::Dock::Top {
+                    on_top || out.top_bar_notice.is_some()
+                } else {
+                    has_taskbar_buttons || on_top || out.top_bar_notice.is_some()
+                };
+                if check_dock {
+                    if let Some(display)=daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id) {
+                        let notice=out.top_bar_notice.filter(|_|!(on_top || has_taskbar_buttons)).map(|rect|(rect,ppp));
+                        native.keep_above_dock_bar(display.bounds,dock,notice);
+                    }
                 }
             }
         }

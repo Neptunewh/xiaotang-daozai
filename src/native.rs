@@ -840,8 +840,8 @@ impl Window {
             && [VK_LBUTTON,VK_RBUTTON,VK_MBUTTON].iter().any(|key|GetAsyncKeyState(key.0 as i32)<0)}
     }
 
-    /// 顶栏遮挡通知或整岛时，恢复输入窗口及分层画面的层级，保留前台焦点。
-    pub fn keep_above_top_bar(&mut self,bounds:crate::display_layout::Bounds,notice:Option<(eframe::egui::Rect,f32)>) {
+    /// 任务栏或顶栏遮挡通知或整岛时，恢复输入窗口及分层画面的层级，保留前台焦点。
+    pub fn keep_above_dock_bar(&mut self,bounds:crate::display_layout::Bounds,dock:crate::model::Dock,notice:Option<(eframe::egui::Rect,f32)>) {
         let target=if let Some((rect,ppp))=notice {
             let Some(canvas)=self.canvas_rect() else {return;};
             let x=|v:f32|canvas.left+(v*ppp).round() as i32;
@@ -849,12 +849,17 @@ impl Window {
             Some(RECT{left:x(rect.left()),top:y(rect.top()),right:x(rect.right()),bottom:y(rect.bottom())})
         } else {None};
         let raised=unsafe{
-            top_bar_above(self.hwnd,bounds,target)
+            dock_bar_above(self.hwnd,bounds,dock,target)
                 && SetWindowPos(self.hwnd,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE).is_ok()
         };
         if raised {
             if let Layering::Active(layered)=&mut self.layering {layered.sync(self.hwnd,true);}
         }
+    }
+
+    /// 顶栏遮挡通知或整岛时，恢复输入窗口及分层画面的层级，保留前台焦点。
+    pub fn keep_above_top_bar(&mut self,bounds:crate::display_layout::Bounds,notice:Option<(eframe::egui::Rect,f32)>) {
+        self.keep_above_dock_bar(bounds, crate::model::Dock::Top, notice);
     }
 
     pub fn new(cc: &eframe::CreationContext<'_>) -> Option<Self> {
@@ -1957,6 +1962,48 @@ mod tests {
                     assert_eq!(clickable_again,island.0,"同一条通知应能恢复二次遮挡");
                     assert_eq!(dismissed,cover.0,"通知关闭后原位置应恢复点穿");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn keep_above_dock_bar_restores_z_order_above_side_taskbars_without_touching_flyouts() {
+        let _guard=NATIVE_STATE_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        struct TestWindow(HWND);
+        impl Drop for TestWindow {fn drop(&mut self){unsafe{let _=DestroyWindow(self.0);}}}
+        unsafe fn above(first:HWND,second:HWND)->bool {
+            let mut current=first;
+            while let Ok(next)=GetWindow(current,GW_HWNDNEXT){
+                if next==second{return true;}
+                current=next;
+            }
+            false
+        }
+        unsafe {
+            let bounds=crate::display_layout::Bounds{left:-12000,top:-10000,right:-10080,bottom:-8920};
+            let flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE;
+            let create=|x,y,w,h|TestWindow(CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST,windows::core::w!("STATIC"),windows::core::w!(""),WS_POPUP|WS_VISIBLE,x,y,w,h,None,None,None,None).unwrap());
+            for (dock, island_x, bar_x) in [
+                (crate::model::Dock::Left, bounds.left, bounds.left),
+                (crate::model::Dock::Right, bounds.right - 36, bounds.right - 48),
+            ] {
+                let island=create(island_x, bounds.top + 300, 36, 390);
+                let cover=create(bar_x, bounds.top, 48, 1080);
+                let mut native=Window{hwnd:island.0,capture_exclusion:Default::default(),crop:Crop::default(),layering:Layering::Pending,region:(0,0,0,0),expanded:false,hook:HWINEVENTHOOK::default(),page_wheel_hook:None,browser_state:(None,PollClock::now()),drag_capture:DragCapture::default(),glass:None,backdrop:None,blur:false,blur_unavailable:false,opaque_surface:false,outline:ShapeAlpha::default()};
+                let foreground=GetForegroundWindow();
+                SetWindowPos(cover.0,HWND_TOPMOST,bar_x,bounds.top,48,1080,SWP_NOACTIVATE).unwrap();
+                assert!(dock_bar_above(island.0,bounds,dock,None),"侧边任务栏升到上方时应被识别");
+                native.keep_above_dock_bar(bounds,dock,None);
+                assert!(!dock_bar_above(island.0,bounds,dock,None),"应恢复到侧边任务栏上方");
+                assert!(above(island.0,cover.0));
+                assert_eq!(GetForegroundWindow(),foreground,"抬高不能抢走前台焦点");
+
+                // 系统弹出面板（如 WLAN 面板，宽度远大于屏幕 1/8）不应被压到底下。
+                SetWindowPos(cover.0,HWND_TOPMOST,bounds.left,bounds.top + 200,360,500,SWP_NOACTIVATE).unwrap();
+                assert!(!dock_bar_above(island.0,bounds,dock,None),"较宽的弹出面板不应触发侧边任务栏置顶");
+                native.keep_above_dock_bar(bounds,dock,None);
+                assert!(above(cover.0,island.0),"不应越过系统弹出面板争抢置顶");
+                let _=SetWindowPos(cover.0,HWND_TOPMOST,0,0,0,0,flags);
             }
         }
     }
