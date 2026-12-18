@@ -171,6 +171,8 @@ pub struct Env {
     pub receivers: Vec<crate::bt::Device>,
     /// 岛所在屏幕（与 `win` 同一坐标系，逻辑点）；用于让通知详情留在屏幕内。
     pub screen: Option<Rect>,
+    /// 当前停靠边任务栏上已被图标/时间等占用的区间（沿主轴、窗口局部逻辑点）。
+    pub taskbar_occupied: Vec<(f32, f32)>,
     /// 毛玻璃皮肤：岛体四周采样得到的背景色（sRGB 0..1）。
     pub backdrop: Option<[f32; 3]>,
     /// 毛玻璃皮肤：系统背景模糊当前是否生效。
@@ -193,7 +195,7 @@ impl Default for Env {
             cancel_position_drag: false, primary_down: None, idle_seconds: None, screen_locked: false,
             recording: false, fullscreen_hidden: false, island_hotkey_pressed: false, browser_at_top: None, media: NowPlaying::default(),
             volume: None, bt: Vec::new(), bt_ready: false, receivers: Vec::new(),
-            screen: None, backdrop: None, glass_blur: false, opaque_surface: false,
+            screen: None, taskbar_occupied: Vec::new(), backdrop: None, glass_blur: false, opaque_surface: false,
             #[cfg(all(windows, feature = "sdk-material"))]
             material_active: false,
             #[cfg(all(windows, feature = "sdk-material"))]
@@ -1099,6 +1101,7 @@ pub struct App {
     horizontal_width: f32,
     pub(crate) settings_focus_requested:bool,
     pub(crate) settings_tab:usize,
+    taskbar_avoid_limit: Option<f32>,
     #[cfg(feature="sdk-js")]
     pub(crate) settings_plugin:Option<String>,
     pub(crate) settings_category:usize,
@@ -1357,7 +1360,7 @@ impl App {
             mouse_passthrough_enabled: false,
             #[cfg(windows)]
             island_hotkey_error: false,
-            forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, horizontal_width:WIN_W, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
+            forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, horizontal_width:WIN_W, settings_focus_requested:false, settings_tab:0, taskbar_avoid_limit: None, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: crate::tr!("尚未连接", "Not connected").into(),
             notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
             #[cfg(windows)]
@@ -2694,7 +2697,7 @@ impl App {
             return self.side_base_size(self.effective_minimal()&&!self.island_lyrics_active()&&self.notification_bell().is_none());
         }
         if self.island_lyrics_active() {
-            (self.lyric_bar_width(),BAR_H)
+            (self.lyric_bar_width().min(self.resident_limit()),BAR_H)
         } else if self.effective_minimal()&&self.notification_bell().is_none() {
             (BAR_W_MIN, BAR_H_MIN)
         } else {
@@ -2835,6 +2838,7 @@ impl App {
         if let Some(at_top)=env.browser_at_top {self.browser_at_top=at_top;}
         self.screen=env.screen;
         if !self.side() { self.horizontal_width = win.width(); }
+        self.taskbar_avoid_limit = self.compute_taskbar_avoid_limit(win, env);
         if self.effective_skin().is_glass() {
             let target=if self.effective_skin()==model::Skin::GlassLight {glass::light_tint(env.backdrop,env.glass_blur)}else{glass::glass_tint(env.backdrop,env.glass_blur)};
             self.glass_tint=if self.glass_tint<=0.0 {target}else{anim::approach(self.glass_tint,target,3.0,dt)};
@@ -3791,12 +3795,49 @@ impl App {
         if icons==0.0 {0.0}else{32.0+unread_step(horizontal)*(icons-1.0)}
     }
 
+    fn compute_taskbar_avoid_limit(&self, win: Rect, env: &Env) -> Option<f32> {
+        if !self.settings.avoid_taskbar_icons || env.taskbar_occupied.is_empty() {
+            return None;
+        }
+        let center = if self.side() { win.center().y } else { win.center().x };
+        let gap = 6.0_f32;
+        let mut before = f32::NEG_INFINITY;
+        let mut after = f32::INFINITY;
+        for &(start, end) in &env.taskbar_occupied {
+            if end <= center {
+                before = before.max(end);
+            } else if start >= center {
+                after = after.min(start);
+            } else {
+                let dist_to_start = center - start;
+                let dist_to_end = end - center;
+                if dist_to_start <= dist_to_end {
+                    before = before.max(start);
+                } else {
+                    after = after.min(end);
+                }
+            }
+        }
+        let half_left = if before.is_finite() { (center - before - gap).max(0.0) } else { f32::INFINITY };
+        let half_right = if after.is_finite() { (after - center - gap).max(0.0) } else { f32::INFINITY };
+        let max_len = half_left.min(half_right) * 2.0;
+        if max_len.is_finite() {
+            let min_len = if self.side() { 72.0 } else { 110.0 };
+            Some(max_len.max(min_len))
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn resident_limit(&self)->f32 {
-        let limit = if self.side() {
+        let mut limit = if self.side() {
             crate::side_dock::SIDE_H - 24.0
         } else {
             self.screen.map_or(self.horizontal_width, |screen| screen.width().min(self.horizontal_width)) - 32.0
         };
+        if let Some(avoid) = self.taskbar_avoid_limit {
+            limit = limit.min(avoid);
+        }
         (limit - self.unread_stack_len(!self.side())).max(1.0)
     }
 

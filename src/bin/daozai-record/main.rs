@@ -460,6 +460,7 @@ fn main() {
             bt_ready: true,
             receivers: Vec::new(),
             screen: None,
+            taskbar_occupied: Vec::new(),
             backdrop: None,
             glass_blur: false,
             opaque_surface: false,

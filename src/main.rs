@@ -64,6 +64,12 @@ struct Shell {
     system_ready: bool,
     #[cfg(windows)]
     system_rx: std::sync::mpsc::Receiver<daozai::system::Observation>,
+    #[cfg(windows)]
+    taskbar_icons_target: std::sync::Arc<std::sync::Mutex<Option<(daozai::display_layout::Bounds, daozai::model::Dock)>>>,
+    #[cfg(windows)]
+    taskbar_icons_rx: std::sync::mpsc::Receiver<Vec<(i32, i32)>>,
+    #[cfg(windows)]
+    taskbar_occupied_px: Vec<(i32, i32)>,
     input_state:daozai::input::Monitor,
     #[cfg(windows)]
     input_keys:Option<daozai::input::Shortcuts>,
@@ -382,6 +388,8 @@ impl Shell {
             });
         #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
         let material_requested_id = app.material_spec().map(|spec| spec.id.to_owned());
+        #[cfg(windows)]
+        let (taskbar_icons_target, taskbar_icons_rx) = daozai::system::observe_taskbar_icons(cc.egui_ctx.clone());
         Self {
             app,
             #[cfg(all(windows, feature = "sdk-js"))]
@@ -425,6 +433,9 @@ impl Shell {
             system_state,
             #[cfg(windows)] system_ready:false,
             #[cfg(windows)] system_rx,
+            #[cfg(windows)] taskbar_icons_target,
+            #[cfg(windows)] taskbar_icons_rx,
+            #[cfg(windows)] taskbar_occupied_px: Vec::new(),
             input_state:daozai::input::Monitor::new(initial_input),
             #[cfg(windows)] input_keys:daozai::input::Shortcuts::start(),
             #[cfg(windows)] incoming,
@@ -564,6 +575,16 @@ impl Shell {
         #[cfg(not(windows))]
         let screen=None;
         #[cfg(windows)]
+        let taskbar_occupied = if self.app.settings.avoid_taskbar_icons {
+            let side = self.app.settings.dock.is_side();
+            let base = if side { origin.y } else { origin.x };
+            self.taskbar_occupied_px.iter().map(|&(a, b)| (a as f32 / ppp - base, b as f32 / ppp - base)).collect()
+        } else {
+            Vec::new()
+        };
+        #[cfg(not(windows))]
+        let taskbar_occupied = Vec::new();
+        #[cfg(windows)]
         let (backdrop,glass_blur)=(self.backdrop.as_ref().and_then(|b|b.color()),self.native.as_ref().is_some_and(|w|w.blur_active()));
         #[cfg(not(windows))]
         let (backdrop,glass_blur)=(None,false);
@@ -626,6 +647,7 @@ impl Shell {
             bt_ready: self.bt_ready,
             receivers: self.receivers.clone(),
             screen,
+            taskbar_occupied,
             backdrop,
             glass_blur,
             opaque_surface: {
@@ -806,6 +828,18 @@ impl eframe::App for Shell {
         }
         #[cfg(windows)]
         {
+            let wanted_target = (self.app.settings.avoid_taskbar_icons && !self.hidden)
+                .then_some(self.placed_bounds)
+                .flatten()
+                .map(|bounds| (bounds, self.app.settings.dock));
+            if let Ok(mut target) = self.taskbar_icons_target.try_lock() {
+                if *target != wanted_target {
+                    *target = wanted_target;
+                }
+            }
+            while let Ok(occupied) = self.taskbar_icons_rx.try_recv() {
+                self.taskbar_occupied_px = occupied;
+            }
             while let Ok(observation)=self.system_rx.try_recv(){
                 #[cfg(feature="sdk-js")]
                 self.app.set_plugin_input_state(observation.plugin_input_state);

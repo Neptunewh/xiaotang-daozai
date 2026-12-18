@@ -13720,3 +13720,100 @@ fn side_dock_vertical_island_lyrics_show_synced_lines_and_keep_taskbar_buttons()
     assert!(fallback.iter().any(|(t, _)| t == "稻") && fallback.iter().any(|(t, _)| t == "香"), "无同步歌词应竖排兜底显示歌名: {fallback:?}");
 }
 
+#[test]
+fn side_dock_shortens_automatically_to_avoid_taskbar_icons() {
+    use crate::side_dock::{SIDE_H, SIDE_W};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    assert!(crate::model::Settings::default().avoid_taskbar_icons, "避让任务栏图标默认开启");
+
+    h.app.settings.dock = crate::model::Dock::Left;
+    h.app.settings.island_lyrics = true;
+    h.app.settings.show_clock = true;
+    h.app.settings.show_battery = true;
+    h.app.settings.show_tray_overflow = true;
+    h.app.settings.show_ime = true;
+    h.app.settings.show_network = true;
+    h.app.settings.show_volume = true;
+    h.power = (Some(80), false);
+    h.media.title = "晴天".into();
+    h.media.artist = "周杰伦".into();
+    h.media.playing = true;
+    h.media.duration = 200.0;
+    h.media.position = 6.0;
+    h.media.source = "cloudmusic.exe".into();
+    h.media.sampled_at = Some(std::time::Instant::now());
+
+    let step = |h: &mut H, occupied: Vec<(f32, f32)>| {
+        h.t += 1.0 / 60.0;
+        let env = Env {
+            t: h.t,
+            clock: "09:41:00".into(),
+            today: "2026-11-04".into(),
+            date: "11月4日 周三".into(),
+            battery: h.power.0,
+            charging: h.power.1,
+            media: h.media.clone(),
+            network: Some(true),
+            network_kind: crate::model::NetworkKind::Wifi,
+            volume: Some((50, false)),
+            taskbar_occupied: occupied,
+            ..Default::default()
+        };
+        let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(SIDE_W, SIDE_H));
+        let raw = egui::RawInput {
+            screen_rect: Some(win),
+            time: Some(h.t),
+            focused: true,
+            ..Default::default()
+        };
+        let app = &mut h.app;
+        let mut out = None;
+        let _ = h.ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
+                out = Some(app.frame(ui, win, &env));
+            });
+        });
+        out.unwrap()
+    };
+
+    // 1. 无任务栏遮挡时使用完整歌词胶囊高度（约 390pt）。
+    let mut out_full = step(&mut h, vec![]);
+    for _ in 0..90 {
+        out_full = step(&mut h, vec![]);
+    }
+    let full_h = out_full.region.height();
+    assert!(full_h > 360.0, "无遮挡时应保持完整高度: {full_h}");
+
+    // 2. 任务栏上方应用图标占 [0, 170]、下方托盘图标占 [430, 600]，中心 300 处可用净空为 2*(130-6)=248pt。
+    let occupied = vec![(0.0, 170.0), (430.0, 600.0)];
+    let mut out_avoid = out_full;
+    for _ in 0..120 {
+        out_avoid = step(&mut h, occupied.clone());
+    }
+    let capsule_top = out_avoid.hit.top() + 6.0;
+    let capsule_bottom = out_avoid.hit.bottom() - 6.0;
+    assert!(
+        capsule_top >= 170.0 && capsule_bottom <= 430.0,
+        "开启避让后胶囊应自动缩短到空隙内，capsule=({capsule_top}..{capsule_bottom}), hit={:?}",
+        out_avoid.hit
+    );
+    assert!(h.app.side_bar_len() <= 248.1);
+    assert!(out_avoid.region.height() < full_h - 80.0);
+
+    // 3. 关闭避让并保存重载后，胶囊恢复完整高度。
+    h.app.settings.avoid_taskbar_icons = false;
+    h.app.settings.save();
+    assert!(!crate::model::Settings::load().avoid_taskbar_icons);
+    let mut out_disabled = out_avoid;
+    for _ in 0..120 {
+        out_disabled = step(&mut h, occupied.clone());
+    }
+    assert!(
+        (out_disabled.region.height() - full_h).abs() < 4.0,
+        "关闭避让后应恢复完整高度: disabled={}, full={full_h}",
+        out_disabled.region.height()
+    );
+}
+
+

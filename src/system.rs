@@ -304,6 +304,198 @@ pub fn toggle_ime_mode() {
     }
 }
 
+pub(crate) fn merge_taskbar_intervals(mut intervals: Vec<(i32, i32)>) -> Vec<(i32, i32)> {
+    intervals.retain(|&(start, end)| end > start);
+    intervals.sort_unstable();
+    let mut merged: Vec<(i32, i32)> = Vec::with_capacity(intervals.len());
+    for (start, end) in intervals {
+        if let Some(last) = merged.last_mut() {
+            if start <= last.1 + 2 {
+                last.1 = last.1.max(end);
+                continue;
+            }
+        }
+        merged.push((start, end));
+    }
+    merged
+}
+
+unsafe fn taskbar_on_dock_edge(
+    bar: RECT,
+    bounds: crate::display_layout::Bounds,
+    dock: crate::model::Dock,
+) -> bool {
+    let screen_w = bounds.right - bounds.left;
+    let screen_h = bounds.bottom - bounds.top;
+    if screen_w <= 0 || screen_h <= 0 {
+        return false;
+    }
+    match dock {
+        crate::model::Dock::Top => {
+            bar.top <= bounds.top
+                && bar.bottom > bounds.top
+                && bar.bottom - bar.top <= screen_h / 8
+                && bar.right - bar.left >= screen_w / 2
+                && bar.left < bounds.right
+                && bar.right > bounds.left
+        }
+        crate::model::Dock::Bottom => {
+            bar.bottom >= bounds.bottom
+                && bar.top < bounds.bottom
+                && bar.bottom - bar.top <= screen_h / 8
+                && bar.right - bar.left >= screen_w / 2
+                && bar.left < bounds.right
+                && bar.right > bounds.left
+        }
+        crate::model::Dock::Left => {
+            bar.left <= bounds.left
+                && bar.right > bounds.left
+                && bar.right - bar.left <= screen_w / 8
+                && bar.bottom - bar.top >= screen_h / 2
+                && bar.top < bounds.bottom
+                && bar.bottom > bounds.top
+        }
+        crate::model::Dock::Right => {
+            bar.right >= bounds.right
+                && bar.left < bounds.right
+                && bar.right - bar.left <= screen_w / 8
+                && bar.bottom - bar.top >= screen_h / 2
+                && bar.top < bounds.bottom
+                && bar.bottom > bounds.top
+        }
+    }
+}
+
+unsafe fn read_taskbar_occupied_with_ui(
+    ui: &windows::Win32::UI::Accessibility::IUIAutomation,
+    cond: &windows::Win32::UI::Accessibility::IUIAutomationCondition,
+    bounds: crate::display_layout::Bounds,
+    dock: crate::model::Dock,
+) -> Vec<(i32, i32)> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::UI::Accessibility::*;
+
+    let mut intervals = Vec::new();
+    for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+        let mut previous = HWND::default();
+        while let Ok(taskbar) = FindWindowExW(HWND::default(), previous, class, PCWSTR::null()) {
+            previous = taskbar;
+            if !IsWindowVisible(taskbar).as_bool() {
+                continue;
+            }
+            let mut bar = RECT::default();
+            if GetWindowRect(taskbar, &mut bar).is_err() || !taskbar_on_dock_edge(bar, bounds, dock) {
+                continue;
+            }
+            let Ok(root) = ui.ElementFromHandle(taskbar) else { continue; };
+            let Ok(items) = root.FindAll(TreeScope_Descendants, cond) else { continue; };
+            let count = items.Length().unwrap_or(0);
+            let bar_w = bar.right - bar.left;
+            let bar_h = bar.bottom - bar.top;
+            for i in 0..count {
+                let Ok(item) = items.GetElement(i) else { continue; };
+                if item.CurrentIsOffscreen().is_ok_and(|b| b.as_bool()) {
+                    continue;
+                }
+                let Ok(ctype) = item.CurrentControlType() else { continue; };
+                if ![
+                    UIA_ButtonControlTypeId,
+                    UIA_MenuItemControlTypeId,
+                    UIA_CheckBoxControlTypeId,
+                    UIA_SplitButtonControlTypeId,
+                    UIA_TextControlTypeId,
+                    UIA_ImageControlTypeId,
+                ]
+                .contains(&ctype)
+                {
+                    continue;
+                }
+                let Ok(r) = item.CurrentBoundingRectangle() else { continue; };
+                let (rw, rh) = (r.right - r.left, r.bottom - r.top);
+                if rw <= 0 || rh <= 0 {
+                    continue;
+                }
+                if r.left < bar.left - 4
+                    || r.right > bar.right + 4
+                    || r.top < bar.top - 4
+                    || r.bottom > bar.bottom + 4
+                {
+                    continue;
+                }
+                if dock.is_side() {
+                    if (8..=120).contains(&rh) && rw <= bar_w + 8 {
+                        intervals.push((r.top, r.bottom));
+                    }
+                } else if (8..=240).contains(&rw) && rh <= bar_h + 8 {
+                    intervals.push((r.left, r.right));
+                }
+            }
+        }
+    }
+    merge_taskbar_intervals(intervals)
+}
+
+/// 后台轮询当前停靠边任务栏上的图标/按钮区间（物理像素），供收起态自动缩短避让。
+pub fn observe_taskbar_icons(
+    ctx: eframe::egui::Context,
+) -> (
+    Arc<std::sync::Mutex<Option<(crate::display_layout::Bounds, crate::model::Dock)>>>,
+    Receiver<Vec<(i32, i32)>>,
+) {
+    let target = Arc::new(std::sync::Mutex::new(None));
+    let target_bg = Arc::clone(&target);
+    let (tx, rx) = mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("daozai-taskbar-icons".into())
+        .spawn(move || unsafe {
+            use windows::core::Interface;
+            use windows::Win32::System::Com::{
+                CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+            };
+            use windows::Win32::UI::Accessibility::{CUIAutomation8, IUIAutomation, IUIAutomation2};
+
+            if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+                return;
+            }
+            let ui: Option<IUIAutomation> = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok();
+            let cond = ui.as_ref().and_then(|u| {
+                if let Ok(timed) = u.cast::<IUIAutomation2>() {
+                    let _ = timed.SetConnectionTimeout(1000);
+                    let _ = timed.SetTransactionTimeout(1000);
+                }
+                u.CreateTrueCondition().ok()
+            });
+            let mut last_sent: Option<Vec<(i32, i32)>> = None;
+            let mut last_target = None;
+            loop {
+                let current_target = *target_bg.lock().unwrap_or_else(|e| e.into_inner());
+                let next = match (current_target, ui.as_ref(), cond.as_ref()) {
+                    (Some((bounds, dock)), Some(u), Some(c)) => {
+                        read_taskbar_occupied_with_ui(u, c, bounds, dock)
+                    }
+                    _ => Vec::new(),
+                };
+                if last_sent.as_ref() != Some(&next) {
+                    last_sent = Some(next.clone());
+                    if tx.send(next).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
+                last_target = current_target;
+                for _ in 0..8 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    let updated = *target_bg.lock().unwrap_or_else(|e| e.into_inner());
+                    if updated != last_target {
+                        break;
+                    }
+                }
+            }
+            CoUninitialize();
+        });
+    (target, rx)
+}
+
 /// 当前会话是否锁屏。查询走 WTS（一次本机 RPC），按 2 秒缓存，避免每帧都查。
 pub fn screen_locked() -> bool {
     use std::sync::Mutex;

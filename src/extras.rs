@@ -3190,6 +3190,8 @@ impl App {
                                     settings_hint(ui,&if reserved>0 {crate::tr!("已检测到顶栏，岛体下移 {reserved} 像素。", "Top bar detected. The island moved down {reserved} pixels.";)}else{crate::tr!("未检测到顶栏；没有向系统登记的顶栏可尝试“岛仔置顶”。", "No top bar detected. Choose Above Top Bar for bars Windows does not detect.").to_string()});
                                 }
                             }
+                            ui.separator();
+                            setting_row(ui,crate::tr!("避让任务栏图标", "Avoid Taskbar Icons"),crate::tr!("停靠边与任务栏重合时，自动缩短收起态长度以免遮住任务栏图标", "Automatically shorten the collapsed island when it would cover taskbar icons on the same edge"),&mut self.settings.avoid_taskbar_icons);
                         });
                     }
                     1=>{
